@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Flux Hex - Electric Edition</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #010409;
+            font-family: 'Inter', system-ui, sans-serif;
+            touch-action: none;
+            user-select: none;
+        }
+        canvas {
+            display: block;
+        }
+        #ui {
+            position: absolute;
+            top: 50px;
+            left: 0;
+            width: 100%;
+            pointer-events: none;
+            color: white;
+            text-align: center;
+            z-index: 10;
+        }
+        .score-val {
+            font-size: 5rem;
+            font-weight: 200;
+            letter-spacing: -3px;
+            background: linear-gradient(to bottom, #fff, #00f2ff);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            line-height: 1;
+        }
+        .level-indicator {
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 4px;
+            color: #00f2ff;
+            margin-top: 5px;
+            opacity: 0.8;
+        }
+        .game-over {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(1, 4, 9, 0.98);
+            backdrop-filter: blur(30px);
+            padding: 4rem;
+            border-radius: 50px;
+            border: 1px solid rgba(0, 242, 255, 0.2);
+            text-align: center;
+            display: none;
+            z-index: 100;
+        }
+        .touch-zone {
+            position: absolute;
+            top: 0;
+            height: 100%;
+            width: 50%;
+            opacity: 0;
+            transition: opacity 0.3s;
+            pointer-events: none;
+        }
+        .touch-left { background: linear-gradient(to right, rgba(0, 242, 255, 0.05), transparent); left: 0; }
+        .touch-right { background: linear-gradient(to left, rgba(0, 242, 255, 0.05), transparent); right: 0; }
+    </style>
+</head>
+<body>
+
+    <div id="leftZone" class="touch-zone touch-left"></div>
+    <div id="rightZone" class="touch-zone touch-right"></div>
+
+    <div id="ui">
+        <div class="score-val" id="score">0</div>
+        <div class="level-indicator" id="levelDisplay">Niveau 1</div>
+    </div>
+
+    <div id="gameOver" class="game-over">
+        <h2 class="text-xl text-white font-light mb-1 tracking-[0.4em] uppercase opacity-60">Flux Interrompu</h2>
+        <p id="finalScore" class="text-[#00f2ff] text-7xl font-black mb-12">0</p>
+        <button onclick="resetGame()" class="bg-[#0055A4] hover:bg-[#00f2ff] hover:text-black text-white px-16 py-5 rounded-full font-bold tracking-tight transition-all active:scale-95 shadow-2xl shadow-cyan-900/50">
+            REJOUER
+        </button>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreElement = document.getElementById('score');
+        const levelDisplay = document.getElementById('levelDisplay');
+        const gameOverDiv = document.getElementById('gameOver');
+        const finalScoreElement = document.getElementById('finalScore');
+        const leftZone = document.getElementById('leftZone');
+        const rightZone = document.getElementById('rightZone');
+
+        let width, height;
+        let score = 0;
+        let level = 1;
+        let gameActive = true;
+        let rotation = 0;
+        let targetRotation = 0;
+        let pulseScale = 1;
+        let dangerLevel = 0; 
+        
+        let blockerSide = -1; 
+        let blockerTimer = 0;
+
+        // Couleurs des blocs
+        const colors = [
+            '#0055A4', // Bleu Riviera
+            '#fbbf24', // Jaune Solaire
+            '#87CEEB', // Bleu Ciel
+            '#f97316', // Orange
+            '#ef4444'  // Rouge Vif
+        ];
+        
+        const ELECTRIC_BLUE = '#00f2ff'; // La nouvelle couleur vibrante
+
+        let hexData = [[], [], [], [], [], []]; 
+        let particles = [];
+        let incomingBlocks = [];
+        let spawnRate = 2200;
+        let lastSpawn = 0;
+        const rotationSpeed = 0.35;
+
+        const HEX_RADIUS = 90;
+        const ARC_THICKNESS = 18;
+        const MAX_PER_SIDE = 7;
+
+        function resize() {
+            width = window.innerWidth;
+            height = window.innerHeight;
+            canvas.width = width;
+            canvas.height = height;
+        }
+
+        window.addEventListener('resize', resize);
+        resize();
+
+        function handleInput(isRight) {
+            if (!gameActive) return;
+            if (isRight) {
+                targetRotation += Math.PI / 3;
+                flashZone(rightZone);
+            } else {
+                targetRotation -= Math.PI / 3;
+                flashZone(leftZone);
+            }
+        }
+
+        function flashZone(el) {
+            el.style.opacity = '1';
+            setTimeout(() => el.style.opacity = '0', 200);
+        }
+
+        window.addEventListener('mousedown', (e) => handleInput(e.clientX > width / 2));
+        window.addEventListener('touchstart', (e) => {
+            handleInput(e.touches[0].clientX > width / 2);
+            e.preventDefault();
+        }, { passive: false });
+
+        class Block {
+            constructor(spawnSide, colorIndex) {
+                this.spawnSide = spawnSide;
+                this.colorIndex = colorIndex;
+                this.dist = Math.max(width, height) / 1.1;
+                
+                const isSprint = Math.random() > 0.92;
+                const baseSpeed = 4.2 + (score / 3000);
+                this.speed = isSprint ? baseSpeed * 2.2 : baseSpeed;
+                this.isTrap = isSprint;
+            }
+
+            update() {
+                this.dist -= this.speed;
+                let currentHexSide = Math.round((this.spawnSide * (Math.PI/3) - rotation) / (Math.PI/3));
+                currentHexSide = ((currentHexSide % 6) + 6) % 6;
+
+                if (currentHexSide === blockerSide && this.dist < HEX_RADIUS + 40 && this.dist > HEX_RADIUS) {
+                    spawnExplosion(currentHexSide, '#ffffff', 10);
+                    return false;
+                }
+
+                const currentStackHeight = hexData[currentHexSide].length * (ARC_THICKNESS + 4);
+                
+                if (this.dist <= HEX_RADIUS + currentStackHeight) {
+                    this.land(currentHexSide);
+                    return false;
+                }
+                return true;
+            }
+
+            land(hexSide) {
+                if (hexData[hexSide].length >= MAX_PER_SIDE) {
+                    endGame();
+                    return;
+                }
+                hexData[hexSide].push(this.colorIndex);
+                checkCombos(hexSide);
+                createImpact(hexSide);
+                pulseScale = this.isTrap ? 1.3 : 1.15;
+                updateDangerLevel();
+            }
+        }
+
+        function updateDangerLevel() {
+            let maxStack = 0;
+            hexData.forEach(side => {
+                if (side.length > maxStack) maxStack = side.length;
+            });
+            dangerLevel = maxStack / MAX_PER_SIDE;
+        }
+
+        function createImpact(side) {
+            const angle = (side * Math.PI / 3) + rotation;
+            const r = HEX_RADIUS + (hexData[side].length * (ARC_THICKNESS + 4));
+            for (let i = 0; i < 8; i++) {
+                particles.push({
+                    x: Math.cos(angle) * r,
+                    y: Math.sin(angle) * r,
+                    vx: (Math.random() - 0.5) * 8,
+                    vy: (Math.random() - 0.5) * 8,
+                    size: Math.random() * 3 + 1,
+                    life: 1,
+                    color: colors[hexData[side][hexData[side].length-1]]
+                });
+            }
+        }
+
+        function checkCombos(side) {
+            const stack = hexData[side];
+            if (stack.length >= 3) {
+                const last = stack[stack.length - 1];
+                const prev1 = stack[stack.length - 2];
+                const prev2 = stack[stack.length - 3];
+
+                if (last === prev1 && prev1 === prev2) {
+                    stack.splice(-3);
+                    score += 500;
+                    scoreElement.innerText = score;
+                    level = Math.floor(score/2000) + 1;
+                    levelDisplay.innerText = `Niveau ${level}`;
+                    spawnExplosion(side, colors[last]);
+                    updateDangerLevel();
+                }
+            }
+        }
+
+        function spawnExplosion(side, color, count = 50) {
+            const angle = (side * Math.PI / 3) + rotation;
+            for (let i = 0; i < count; i++) {
+                const pAngle = angle + (Math.random() - 0.5) * 2.5;
+                const pSpeed = Math.random() * 18 + 5;
+                particles.push({
+                    x: Math.cos(angle) * (HEX_RADIUS + 20),
+                    y: Math.sin(angle) * (HEX_RADIUS + 20),
+                    vx: Math.cos(pAngle) * pSpeed,
+                    vy: Math.sin(pAngle) * pSpeed,
+                    size: Math.random() * 5 + 1,
+                    life: 1,
+                    color: color
+                });
+            }
+        }
+
+        function spawnBlock() {
+            const spawnSide = Math.floor(Math.random() * 6);
+            const colorIndex = Math.floor(Math.random() * colors.length);
+            incomingBlocks.push(new Block(spawnSide, colorIndex));
+        }
+
+        function endGame() {
+            gameActive = false;
+            gameOverDiv.style.display = 'block';
+            finalScoreElement.innerText = score;
+        }
+
+        function resetGame() {
+            score = 0;
+            level = 1;
+            scoreElement.innerText = "0";
+            levelDisplay.innerText = "Niveau 1";
+            hexData = [[], [], [], [], [], []];
+            incomingBlocks = [];
+            particles = [];
+            gameActive = true;
+            dangerLevel = 0;
+            blockerSide = -1;
+            blockerTimer = 0;
+            gameOverDiv.style.display = 'none';
+            rotation = 0;
+            targetRotation = 0;
+        }
+
+        function drawHex(radius, fillStyle, strokeStyle, thickness = 2, customRot = rotation) {
+            ctx.beginPath();
+            for (let i = 0; i < 6; i++) {
+                const a = (i * Math.PI / 3) + customRot;
+                const px = Math.cos(a) * radius;
+                const py = Math.sin(a) * radius;
+                if (i === 0) ctx.moveTo(px, py);
+                else ctx.lineTo(px, py);
+            }
+            ctx.closePath();
+            if (fillStyle) { ctx.fillStyle = fillStyle; ctx.fill(); }
+            if (strokeStyle) { ctx.strokeStyle = strokeStyle; ctx.lineWidth = thickness; ctx.stroke(); }
+        }
+
+        function update(time) {
+            if (!gameActive) return;
+            rotation += (targetRotation - rotation) * rotationSpeed;
+            pulseScale += (1 - pulseScale) * 0.12;
+
+            if (level >= 3) {
+                if (blockerSide === -1) {
+                    if (Math.random() > 0.99) {
+                        blockerSide = Math.floor(Math.random() * 6);
+                        blockerTimer = 180;
+                    }
+                } else {
+                    blockerTimer--;
+                    if (blockerTimer <= 0) blockerSide = -1;
+                }
+            }
+
+            if (time - lastSpawn > spawnRate) {
+                spawnBlock();
+                lastSpawn = time;
+                spawnRate = Math.max(380, 2200 - (score / 25));
+            }
+
+            incomingBlocks = incomingBlocks.filter(b => b.update());
+            particles.forEach(p => {
+                p.x += p.vx;
+                p.y += p.vy;
+                p.vx *= 0.94;
+                p.vy *= 0.94;
+                p.life -= 0.018;
+            });
+            particles = particles.filter(p => p.life > 0);
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, width, height);
+            
+            const bgGrad = ctx.createRadialGradient(width/2, height/2, 0, width/2, height/2, width*0.8);
+            bgGrad.addColorStop(0, '#0a0e1a');
+            bgGrad.addColorStop(1, '#010409');
+            ctx.fillStyle = bgGrad;
+            ctx.fillRect(0, 0, width, height);
+
+            ctx.save();
+            ctx.translate(width / 2, height / 2);
+            
+            const dynamicScale = pulseScale * (1 + Math.sin(Date.now()/400) * 0.02);
+            ctx.scale(dynamicScale, dynamicScale);
+
+            // 1. Hexagone Central ELECTRIQUE
+            ctx.shadowBlur = 25;
+            // On mélange le bleu électrique avec du rouge en cas de danger
+            const glowColor = dangerLevel > 0.5 ? '#ef4444' : ELECTRIC_BLUE;
+            ctx.shadowColor = glowColor;
+            
+            // Bordure de l'hexagone
+            drawHex(HEX_RADIUS - 5, 'rgba(0, 242, 255, 0.05)', `rgba(0, 242, 255, ${0.4 + dangerLevel * 0.6})`, 2);
+            ctx.shadowBlur = 0;
+
+            // Couche interne animée (un peu plus visible)
+            ctx.save();
+            const innerRot = -Date.now() / 1200;
+            drawHex(HEX_RADIUS - 18, `rgba(0, 242, 255, 0.08)`, 'rgba(255, 255, 255, 0.1)', 0.5, innerRot);
+            ctx.restore();
+
+            // Noyau Central Bleu Électrique Vif
+            ctx.shadowBlur = 15;
+            ctx.shadowColor = ELECTRIC_BLUE;
+            const corePulse = 20 + Math.sin(Date.now()/150) * (4 + dangerLevel * 12);
+            ctx.beginPath();
+            ctx.arc(0, 0, corePulse, 0, Math.PI * 2);
+            // On rend le centre presque blanc au milieu pour l'effet "vif"
+            const coreGrad = ctx.createRadialGradient(0,0,0,0,0,corePulse);
+            coreGrad.addColorStop(0, '#fff');
+            coreGrad.addColorStop(0.3, ELECTRIC_BLUE);
+            coreGrad.addColorStop(1, 'rgba(0, 242, 255, 0)');
+            ctx.fillStyle = coreGrad;
+            ctx.fill();
+            ctx.shadowBlur = 0;
+
+            // 2. Bloqueur (Barre Blanche)
+            if (blockerSide !== -1) {
+                const angle = (blockerSide * Math.PI / 3) + rotation;
+                ctx.beginPath();
+                ctx.lineWidth = 6;
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineCap = 'butt';
+                const arcSize = Math.PI / 7;
+                ctx.arc(0, 0, HEX_RADIUS + 10, angle - arcSize, angle + arcSize);
+                ctx.stroke();
+                
+                ctx.shadowBlur = 15;
+                ctx.shadowColor = 'white';
+                ctx.stroke();
+                ctx.shadowBlur = 0;
+            }
+
+            // 3. Arcs (Traits)
+            for (let s = 0; s < 6; s++) {
+                const sideAngle = (s * Math.PI / 3) + rotation;
+                hexData[s].forEach((colorIdx, i) => {
+                    const r = HEX_RADIUS + (i * (ARC_THICKNESS + 4)) + ARC_THICKNESS/2 + 12;
+                    ctx.beginPath();
+                    ctx.lineWidth = ARC_THICKNESS;
+                    ctx.lineCap = 'round';
+                    ctx.strokeStyle = colors[colorIdx];
+                    
+                    const arcSize = Math.PI / 8.8;
+                    ctx.arc(0, 0, r, sideAngle - arcSize, sideAngle + arcSize);
+                    ctx.stroke();
+                });
+            }
+
+            // 4. Blocs qui tombent
+            incomingBlocks.forEach(b => {
+                const worldAngle = b.spawnSide * (Math.PI / 3);
+                const px = Math.cos(worldAngle) * b.dist;
+                const py = Math.sin(worldAngle) * b.dist;
+                
+                ctx.save();
+                ctx.translate(px, py);
+                ctx.rotate(worldAngle);
+                
+                if (b.isTrap) {
+                    ctx.globalAlpha = 0.4;
+                    ctx.fillStyle = colors[b.colorIndex];
+                    ctx.fillRect(-22, -5, 18, 10);
+                    ctx.globalAlpha = 1;
+                }
+
+                ctx.shadowBlur = b.isTrap ? 25 : 15;
+                ctx.shadowColor = colors[b.colorIndex];
+                ctx.fillStyle = colors[b.colorIndex];
+                
+                ctx.beginPath();
+                ctx.moveTo(0, -9); ctx.lineTo(9, 0); ctx.lineTo(0, 9); ctx.lineTo(-9, 0);
+                ctx.closePath();
+                ctx.fill();
+                ctx.restore();
+            });
+
+            // 5. Particules
+            particles.forEach(p => {
+                ctx.globalAlpha = p.life;
+                ctx.fillStyle = p.color;
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+                ctx.fill();
+            });
+
+            ctx.restore();
+            ctx.globalAlpha = 1;
+        }
+
+        function loop(time) {
+            update(time);
+            draw();
+            requestAnimationFrame(loop);
+        }
+
+        requestAnimationFrame(loop);
+    </script>
+</body>
+</html>
